@@ -2565,6 +2565,11 @@ body.view-only { padding-top: 30px; }
         Fanfare bei Änderung im Gesamtstand
       </label>
 
+        <label style="display:flex; gap:8px; align-items:center; margin-top:8px;">
+        <input type="checkbox" id="winterTees">
+        ❄️ Wintermodus – Herren Tee 56, Damen Tee 49
+      </label>
+
 
         <div class="actions">
           <button type="button" id="applySetupBtn">Runde übernehmen</button>
@@ -2802,6 +2807,7 @@ const SEASON_KEY = "kopenhagen-saison-TEST-v1";
 const WEIGHT_KEY = "kopenhagen-weightfactor-TEST-v1";
 const CLOUD_KEY = "kopenhagen-cloudsync-TEST-v1";
 const CLOUD_FILE = "saison.json";
+const WINTER_KEY = "kopenhagen-winter-TEST-v1";
 const ADMIN_KEY = "kopenhagen-admin-TEST-v1";
 const ADMIN_HASH = 2904571301; // djb2-Hash des Admin-Passworts (das Passwort selbst steht nicht im Code)
 const OOM_MIN_ROUNDS = 3; // feste Mindestanzahl an Kopenhagen-Runden für die offizielle Wertung
@@ -2881,14 +2887,43 @@ function teeByKey(key) {
 }
 // Bei uns spielen nur diese Namen von den Damen-Tees; alle anderen Herren.
 const WHS_FEMALE_NAMES = ["astrid", "jutta", "caroline"];
+
+function isDamenName(name) {
+  return WHS_FEMALE_NAMES.indexOf(seasonNameKey(name)) >= 0;
+}
+
+// Wintermodus: Im Winter spielen bei uns alle Herren von Tee 56 und alle Damen von
+// Tee 49. Geräte-Einstellung, bewusst nicht Teil des Runden-States, damit sie
+// „Neue Runde" übersteht. Ohne gespeicherten Wert ist sie AN (gesetzt im November
+// 2026) – im Frühjahr einfach den Schalter ausschalten, das wird dann gespeichert.
+function loadWinterTees() {
+  try {
+    const v = localStorage.getItem(WINTER_KEY);
+    return v === null ? true : v === "1";
+  } catch (e) { return true; }
+}
+function saveWinterTees(on) {
+  try { localStorage.setItem(WINTER_KEY, on ? "1" : "0"); } catch (e) {}
+}
+
+// Vorbelegung für NEUE Runden – hängt am Wintermodus.
 function defaultVelteTeeKey(name) {
-  return WHS_FEMALE_NAMES.indexOf(seasonNameKey(name)) >= 0 ? "d52" : "h61";
+  const damen = isDamenName(name);
+  if (loadWinterTees()) return damen ? "d49" : "h56";
+  return damen ? "d52" : "h61";
+}
+
+// Rückfall für ALTE Runden ohne gespeicherten Abschlag: immer die ursprüngliche
+// Annahme. Darf NICHT am Wintermodus hängen – sonst würden rückwirkend alle
+// Altrunden als Winter-Abschlag gelten und die historischen Differentiale kippen.
+function historicVelteTeeKey(name) {
+  return isDamenName(name) ? "d52" : "h61";
 }
 // Abschlag einer gespeicherten Runde. Altrunden haben kein `tee` – dort gilt die
 // Annahme, die die App bisher ohnehin getroffen hat (Herren 61 / Damen 52), damit sich
 // rückwirkend keine einzige Zahl ändert.
 function teeForResult(res, name) {
-  return teeByKey(res && res.tee) || teeByKey(defaultVelteTeeKey(name));
+  return teeByKey(res && res.tee) || teeByKey(historicVelteTeeKey(name));
 }
 
 let state = loadState();
@@ -3547,6 +3582,28 @@ function buildSetup() {
     soundCheck.onchange = function() {
       state.soundOnRankingChange = soundCheck.checked;
       saveState(false);
+    };
+  }
+
+  const winterCheck = document.getElementById("winterTees");
+
+  if (winterCheck) {
+    winterCheck.checked = loadWinterTees();
+
+    winterCheck.onchange = function() {
+      // Spieler, die noch auf der Vorbelegung des bisherigen Modus stehen, ziehen mit –
+      // von Hand gesetzte Abschläge bleiben, wie sie sind.
+      const altDefaults = [];
+      for (let i = 0; i < state.playerCount; i++) altDefaults.push(defaultVelteTeeKey(state.players[i].name));
+      saveWinterTees(winterCheck.checked);
+      for (let i = 0; i < state.playerCount; i++) {
+        if (state.players[i].tee === altDefaults[i]) {
+          state.players[i].tee = defaultVelteTeeKey(state.players[i].name);
+        }
+      }
+      saveState(false);
+      buildSetup();
+      showToast(winterCheck.checked ? "❄️ Wintermodus an – Tee 56 / 49" : "Wintermodus aus – Tee 61 / 52");
     };
   }
 
