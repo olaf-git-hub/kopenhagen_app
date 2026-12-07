@@ -7711,6 +7711,37 @@ function sameSeasonName(a, b) {
   return seasonNameKey(a) === seasonNameKey(b);
 }
 
+// Sortierschlüssel einer Runde: der SPIELTAG, nicht der Erfassungszeitpunkt.
+// Im WHS zählt der Tag, an dem gespielt wurde – eine nachgetragene Runde gehört
+// dorthin, wo sie gespielt wurde, nicht ans Ende der Liste.
+// Liefert JJJJMMTT. Ohne brauchbares Datum wird es aus der Runden-Kennung
+// abgeleitet (sie ist Date.now() * 1000 zum Zeitpunkt der Erfassung), damit immer
+// auf derselben Skala sortiert wird.
+function roundPlayKey(r) {
+  const p = String((r && r.dateText) || "").split(".");
+  const tag = Number(p[0]), monat = Number(p[1]), jahr = Number(p[2]);
+  if (p.length === 3 && jahr > 1900 && monat >= 1 && monat <= 12 && tag >= 1 && tag <= 31) {
+    return jahr * 10000 + monat * 100 + tag;
+  }
+  const d = new Date(Number(r && r.id) / 1000);
+  if (isNaN(d.getTime())) return 0;
+  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+}
+
+// Runden chronologisch nach Spieltag (alt → neu); bei gleichem Spieltag entscheidet
+// die Erfassungszeit, damit die Reihenfolge eindeutig bleibt.
+// ÄNDERT BEWUSST NICHT die gespeicherte Reihenfolge und nicht mergeSeasons: Die
+// Runden-Kennung bleibt die Identität einer Runde – Zusammenführen, Lösch-Merkliste
+// und Saison-Neustart hängen daran. Nur GELESEN wird nach Spieltag.
+function roundsByPlayDate(season) {
+  const list = (season && season.rounds) ? season.rounds.slice() : [];
+  return list.sort((a, b) => {
+    const ka = roundPlayKey(a), kb = roundPlayKey(b);
+    if (ka !== kb) return ka - kb;
+    return Number(a.id) - Number(b.id);
+  });
+}
+
 function computeOrderOfMerit(season) {
   const map = {};
   for (const r of season.rounds) {
@@ -7791,7 +7822,7 @@ function createSeasonCsv() {
 
   csv += "\nRUNDEN\n";
   csv += "Datum;Golfplatz;Spieler;Loecher;Sieger\n";
-  season.rounds.forEach(r => {
+  roundsByPlayDate(season).forEach(r => {
     const winner = r.results && r.results[0] ? r.results[0].name : "";
     csv += [r.dateText, r.courseName, r.playerCount,
             (r.complete ? "18" : (r.holesPlayed + "/18")), winner].map(csvEscape).join(";") + "\n";
@@ -7839,7 +7870,7 @@ function openSeasonTable(skipCloudSync) {
   if (season.rounds.length) {
     html += "<h3 style='margin:16px 0 6px;'>Gespeicherte Runden</h3>";
     html += "<div class='season-rounds'>";
-    const rounds = season.rounds.slice().reverse();
+    const rounds = roundsByPlayDate(season).reverse();
     for (const r of rounds) {
       const winner = r.results && r.results[0] ? r.results[0].name : "?";
       const headLine = (r.mode === "match")
@@ -8471,7 +8502,7 @@ function velteCourseHandicapAtNow(name, tee) {
   if (!tee) return null;
   const season = loadSeason();
   const list = [];
-  for (const r of season.rounds) {
+  for (const r of roundsByPlayDate(season)) {
     if (!r.complete || r.courseId !== "velte") continue;
     const me = (r.results || []).find(x => sameSeasonName(x.name, name));
     if (me && me.gross !== null && me.gross !== undefined) {
@@ -8615,15 +8646,14 @@ function closeMeritInfoPopup() {
 function openPlayerProfile(name) {
   const season = loadSeason();
   const agg = computeOrderOfMerit(season).find(p => sameSeasonName(p.name, name));
-  const rounds = season.rounds
+  const rounds = roundsByPlayDate(season)
     .filter(r => r.results.some(x => sameSeasonName(x.name, name)))
-    .slice()
     .reverse();
 
-  // Brutto der vollen 18-Loch-Runden in chronologischer Reihenfolge (alt → neu) –
-  // gleiche Menge wie der Ø Brutto; Basis für den Rundenstatistik-Schieberegler.
+  // Brutto der vollen 18-Loch-Runden nach Spieltag (alt → neu) – gleiche Menge wie
+  // der Ø Brutto; Basis für den Rundenstatistik-Schieberegler und die Formkurve.
   const grossChrono = [];
-  for (const r of season.rounds) {
+  for (const r of roundsByPlayDate(season)) {
     if (!r.complete) continue;
     const me = r.results.find(x => sameSeasonName(x.name, name));
     if (me && me.gross !== null && me.gross !== undefined) grossChrono.push(Number(me.gross));
@@ -8633,7 +8663,7 @@ function openPlayerProfile(name) {
   // Der Abschlag hängt an der Runde, nicht am Spieler; bei Altrunden greift die
   // bisherige Annahme aus teeForResult.
   const velteRoundsChrono = [];
-  for (const r of season.rounds) {
+  for (const r of roundsByPlayDate(season)) {
     if (!r.complete || r.courseId !== "velte") continue;
     const me = r.results.find(x => sameSeasonName(x.name, name));
     if (me && me.gross !== null && me.gross !== undefined) {
@@ -8985,10 +9015,10 @@ function closeWhsInfoPopup() {
 }
 
 // Form-gewichteter Brutto-Schnitt eines Spielers (nur volle 18-Loch-Runden).
-// Jüngste Runde zählt voll, jede ältere * factor (Reihenfolge = chronologisch).
+// Jüngste Runde zählt voll, jede ältere * factor (Reihenfolge = nach Spieltag).
 function weightedGrossForName(season, name, factor) {
   const grosses = [];
-  for (const r of season.rounds) {
+  for (const r of roundsByPlayDate(season)) {
     if (!r.complete) continue;
     const res = (r.results || []).find(x => sameSeasonName(x.name, name));
     if (res && res.gross !== null && res.gross !== undefined) grosses.push(Number(res.gross));
