@@ -8332,7 +8332,8 @@ function closeRoundDetail() {
   if (popup) popup.classList.remove("show");
 }
 
-// WHS-Methodik (Regel 5.2a): Anzahl der besten Runden je nach Datensatzgröße (ohne Minus-Anpassung).
+// WHS-Methodik (Regel 5.2a): Anzahl der besten Runden je nach Datensatzgröße.
+// Der zugehörige Abzug steht in whsAdjustment() – beides gehört zusammen.
 function whsBestCount(m) {
   if (m < 3) return 0;
   if (m <= 5) return 1;
@@ -8343,6 +8344,18 @@ function whsBestCount(m) {
   if (m <= 18) return 6;
   if (m === 19) return 7;
   return 8;
+}
+
+// WHS-Tabelle 5.2a, Spalte "Adjustment": Bei ganz wenigen Runden wird vom Schnitt der
+// besten N noch ein Abzug vorgenommen. Nur die Zeilen 3, 4 und 6 haben einen; alle
+// anderen sind 0 (geprüft an der Regelschrift der USGA, 07.12.2026).
+// Abgezogen wird vom Mittelwert, danach wird auf eine Nachkommastelle gerundet
+// (Regel 5.2a mit den Beispielen 5.2a/1 und 5.2a/2).
+function whsAdjustment(m) {
+  if (m === 3) return 2.0;
+  if (m === 4) return 1.0;
+  if (m === 6) return 1.0;
+  return 0;
 }
 
 // Echter WHS-Index (Annäherung): Schnitt der besten N Score-Differentials der letzten max. 20 Runden.
@@ -8358,7 +8371,8 @@ function whsIndexFromRounds(list) {
   if (n === 0) return null;
   const diffs = recent.map(x => velteDifferential(x.gross, x.tee)).sort((a, b) => a - b);
   const bestN = diffs.slice(0, n);
-  return { index: bestN.reduce((a, b) => a + b, 0) / n, n: n, m: recent.length };
+  const adj = whsAdjustment(recent.length);
+  return { index: bestN.reduce((a, b) => a + b, 0) / n - adj, n: n, m: recent.length, adj: adj };
 }
 
 // Par der Velte-Runde – aus der Lochtabelle gerechnet, damit es stimmt, falls sie
@@ -8428,7 +8442,7 @@ function indexFromDiffs(diffs) {
   const n = whsBestCount(recent.length);
   if (n === 0) return null;
   const sorted = recent.slice().sort((a, b) => a - b);
-  return sorted.slice(0, n).reduce((a, b) => a + b, 0) / n;
+  return sorted.slice(0, n).reduce((a, b) => a + b, 0) / n - whsAdjustment(recent.length);
 }
 
 // Index-Verlauf: je Runde der Stand davor und danach. Rekonstruktion aus dem heutigen
@@ -8485,7 +8499,7 @@ function whsAdjustedResult(list, name) {
     if (!r2) break;
     const stabil = Math.abs(r2.index - res.index) < 0.005;
     res = r2;
-    out = { index: r2.index, n: r2.n, m: r2.m, capped: capped, adjustable: adjustable, list: neu };
+    out = { index: r2.index, n: r2.n, m: r2.m, adj: r2.adj, capped: capped, adjustable: adjustable, list: neu };
     if (stabil) break;
   }
   return out;
@@ -8495,18 +8509,20 @@ function whsAdjustedResult(list, name) {
 // Dynamische Erklärbox: Formel + WHS-Tabelle 5.2a, Zeile der aktuellen Rundenzahl hervorgehoben.
 function buildWhsExplainHtml(m) {
   const table = [
-    { lo: 3, hi: 5, n: 1 }, { lo: 6, hi: 8, n: 2 }, { lo: 9, hi: 11, n: 3 }, { lo: 12, hi: 14, n: 4 },
-    { lo: 15, hi: 16, n: 5 }, { lo: 17, hi: 18, n: 6 }, { lo: 19, hi: 19, n: 7 }, { lo: 20, hi: 9999, n: 8 }
+    { lo: 3, hi: 3, n: 1, adj: "−2,0" }, { lo: 4, hi: 4, n: 1, adj: "−1,0" }, { lo: 5, hi: 5, n: 1, adj: "" },
+    { lo: 6, hi: 6, n: 2, adj: "−1,0" }, { lo: 7, hi: 8, n: 2, adj: "" }, { lo: 9, hi: 11, n: 3, adj: "" },
+    { lo: 12, hi: 14, n: 4, adj: "" }, { lo: 15, hi: 16, n: 5, adj: "" }, { lo: 17, hi: 18, n: 6, adj: "" },
+    { lo: 19, hi: 19, n: 7, adj: "" }, { lo: 20, hi: 9999, n: 8, adj: "" }
   ];
   let cells = "";
   for (const row of table) {
     const active = (m >= row.lo && m <= row.hi);
     const label = row.hi >= 9999 ? "20+" : (row.lo === row.hi ? String(row.lo) : (row.lo + "–" + row.hi));
-    cells += "<span" + (active ? " class='active'" : "") + ">" + label + " → beste " + row.n + "</span>";
+    cells += "<span" + (active ? " class='active'" : "") + ">" + label + " → beste " + row.n + (row.adj ? " · " + row.adj : "") + "</span>";
   }
   let h = "<div class='whs-explain'>";
   h += "<div class='whs-formula'>Differential = (113 ÷ Slope) × (<b>gewertetes Brutto</b> − CR)<br>Index = Ø der <b>besten</b> Differentiale der letzten 20 Runden</div>";
-  h += "<div class='whs-mini'>Unter 20 Runden zählen weniger „beste\" (WHS-Tabelle 5.2a) – hervorgehoben: deine Stufe:</div>";
+  h += "<div class='whs-mini'>Unter 20 Runden zählen weniger „beste\" (WHS-Tabelle 5.2a), und bei 3, 4 und 6 Runden wird zusätzlich ein Abzug vorgenommen – hervorgehoben: deine Stufe:</div>";
   h += "<div class='whs-grid'>" + cells + "</div>";
   h += "<div class='whs-mini'><b>Gewertetes Brutto</b> nach WHS-Regel 3.2: je Loch höchstens Netto-Doppelbogey = Par + 2 + Vorgabenschläge aus dem eigenen Course Handicap. Nur volle Velte-Runden, jede mit CR und Slope ihres Abschlags.</div>";
   h += "<div class='whs-mini'>Was dem offiziellen System gegenüber <b>fehlt</b>: die tägliche Platzanpassung <b>PCC</b> (dafür bräuchte es die Ergebnisse eines ganzen Feldes), die Anstiegsbremsen <b>Soft Cap</b> und <b>Hard Cap</b>, die <b>Abzüge für außergewöhnliche Runden</b>. Neu eingetragene Runden halten das Course Handicap ihres Tages fest; nur bei Runden von vor dieser Funktion wird ersatzweise mit dem heutigen Index gekappt. Eine gute Näherung – aber <b>kein offiziell geführtes Handicap</b>.</div>";
